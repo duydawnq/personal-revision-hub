@@ -3,6 +3,7 @@ import {
   ArrowRight,
   BookOpen,
   CalendarClock,
+  Check,
   CheckCircle2,
   Flame,
   Layers,
@@ -15,6 +16,7 @@ import type {
   PracticeProblem,
   ReviewEvent,
   StudyNote,
+  StudyPlanTask,
   Subject,
 } from '../types';
 import {
@@ -23,6 +25,7 @@ import {
   computeSubjectStats,
   computeWeakTopics,
 } from '../lib/srs';
+import { todayIsoDate } from '../lib/studyPlanner';
 import { formatDaysUntil, formatRelativeTime, hexToRgba, startOfDay } from '../lib/utils';
 import { SubjectIcon } from './SubjectIcon';
 
@@ -32,9 +35,11 @@ interface HomeDashboardProps {
   problems: PracticeProblem[];
   errorLogs: ErrorLogEntry[];
   reviewEvents: ReviewEvent[];
-  onOpenSubject: (subjectId: string, tab?: 'overview' | 'notes' | 'practice' | 'errors') => void;
+  studyPlanTasks: StudyPlanTask[];
+  onOpenSubject: (subjectId: string, tab?: 'overview' | 'plan' | 'notes' | 'practice' | 'errors') => void;
   onStartSubjectPractice: (subjectId: string, onlyDue: boolean) => void;
   onOpenNote: (subjectId: string, noteId: string) => void;
+  onToggleTask: (task: StudyPlanTask) => Promise<void>;
   onNewSubject: () => void;
   onLoadSamples: () => Promise<void>;
 }
@@ -45,9 +50,11 @@ export function HomeDashboard({
   problems,
   errorLogs,
   reviewEvents,
+  studyPlanTasks,
   onOpenSubject,
   onStartSubjectPractice,
   onOpenNote,
+  onToggleTask,
   onNewSubject,
   onLoadSamples,
 }: HomeDashboardProps) {
@@ -86,6 +93,11 @@ export function HomeDashboard({
     )
     .sort((a, b) => b.weaknessScore - a.weaknessScore)
     .slice(0, 5);
+
+  const todayIso = todayIsoDate();
+  const todayTasks = studyPlanTasks
+    .filter((t) => activeIds.has(t.subjectId) && t.date <= todayIso && (!t.completed || t.date === todayIso))
+    .slice(0, 6);
 
   const upcomingTargets = activeSubjects
     .filter((s) => s.targetDate)
@@ -283,18 +295,77 @@ export function HomeDashboard({
               </div>
             </section>
 
+            {todayTasks.length > 0 && (
+              <section className="card card-pad stack" style={{ gap: 8 }}>
+                <div className="row-between">
+                  <div className="row" style={{ gap: 7 }}>
+                    <CalendarClock size={15} color="var(--ok)" />
+                    <h2 style={{ fontSize: 14.5, fontWeight: 650 }}>Today&apos;s Study Plan</h2>
+                  </div>
+                  <span className="xs muted">
+                    {todayTasks.filter((t) => t.completed).length}/{todayTasks.length} done
+                  </span>
+                </div>
+                {todayTasks.map((task) => {
+                  const subj = activeSubjects.find((s) => s.id === task.subjectId);
+                  return (
+                    <div
+                      key={task.id}
+                      className="row"
+                      style={{ gap: 9, padding: '5px 0', borderBottom: '1px solid var(--border-subtle)', opacity: task.completed ? 0.6 : 1 }}
+                    >
+                      <button
+                        type="button"
+                        className={`plan-check ${task.completed ? 'checked' : ''}`}
+                        style={
+                          task.completed && subj
+                            ? { background: subj.color, borderColor: subj.color }
+                            : undefined
+                        }
+                        aria-label={task.completed ? 'Mark incomplete' : 'Mark complete'}
+                        onClick={() => void onToggleTask({ ...task, completed: !task.completed, updatedAt: Date.now() })}
+                      >
+                        {task.completed && <Check size={11} color="#fff" strokeWidth={3} />}
+                      </button>
+                      <div
+                        style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
+                        onClick={() => subj && onOpenSubject(subj.id, 'plan')}
+                      >
+                        <div
+                          className="small"
+                          style={{
+                            fontWeight: 560,
+                            textDecoration: task.completed ? 'line-through' : 'none',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {task.title}
+                        </div>
+                        <div className="xs muted">
+                          {subj?.name} · ~{task.estimatedMinutes}m
+                          {task.date < todayIso ? ' · Overdue' : ''}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            )}
+
             {upcomingTargets.length > 0 && (
               <section className="card card-pad stack" style={{ gap: 10 }}>
                 <div className="row" style={{ gap: 7 }}>
                   <CalendarClock size={15} color="var(--accent)" />
-                  <h2 style={{ fontSize: 14.5, fontWeight: 650 }}>Upcoming Targets</h2>
+                  <h2 style={{ fontSize: 14.5, fontWeight: 650 }}>Upcoming Test Dates</h2>
                 </div>
                 {upcomingTargets.map(({ subject, due }) => (
                   <div
                     key={subject.id}
                     className="row-between"
                     style={{ cursor: 'pointer', padding: '4px 0' }}
-                    onClick={() => onOpenSubject(subject.id, 'overview')}
+                    onClick={() => onOpenSubject(subject.id, 'plan')}
                   >
                     <div className="row" style={{ gap: 8, minWidth: 0 }}>
                       <span className="nav-subject-dot" style={{ background: subject.color }} />

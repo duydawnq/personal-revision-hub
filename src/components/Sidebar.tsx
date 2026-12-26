@@ -4,6 +4,7 @@ import {
   BookMarked,
   ChevronDown,
   ChevronRight,
+  CloudDownload,
   DatabaseBackup,
   Home,
   Moon,
@@ -27,6 +28,7 @@ interface SidebarProps {
   onNavigateHome: () => void;
   onSelectSubject: (subjectId: string) => void;
   onNewSubject: () => void;
+  onOpenNotebookLM: () => void;
   onOpenBackup: () => void;
   onToggleTheme: () => void;
 }
@@ -44,6 +46,7 @@ export function Sidebar({
   onNavigateHome,
   onSelectSubject,
   onNewSubject,
+  onOpenNotebookLM,
   onOpenBackup,
   onToggleTheme,
 }: SidebarProps) {
@@ -227,6 +230,17 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-footer">
+          <button
+            type="button"
+            className="nav-item"
+            onClick={() => {
+              onOpenNotebookLM();
+              onCloseMobile();
+            }}
+          >
+            <CloudDownload size={16} />
+            <span>Import NotebookLM</span>
+          </button>
           <button
             type="button"
             className="nav-item"

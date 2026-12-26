@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Calendar,
+  CloudDownload,
   Columns2,
   FolderOpen,
   Plus,
@@ -20,6 +21,7 @@ interface NotesLibraryTabProps {
   activeNoteSection?: string;
   onSelectNote: (noteId: string | null) => void;
   onUploadNote: () => void;
+  onOpenNotebookLM?: () => void;
   onUpdateNote: (note: StudyNote) => Promise<void>;
   onDeleteNote: (note: StudyNote) => void;
   onGenerateFromNotes: (noteIds: string[]) => void;
@@ -33,6 +35,7 @@ export function NotesLibraryTab({
   activeNoteSection,
   onSelectNote,
   onUploadNote,
+  onOpenNotebookLM,
   onUpdateNote,
   onDeleteNote,
   onGenerateFromNotes,
@@ -181,6 +184,11 @@ export function NotesLibraryTab({
               <Calendar size={13} /> Date
             </button>
           </div>
+          {onOpenNotebookLM && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenNotebookLM}>
+              <CloudDownload size={14} /> NotebookLM
+            </button>
+          )}
           <button type="button" className="btn btn-primary btn-sm" onClick={onUploadNote}>
             <Plus size={14} /> Upload / Paste Note
           </button>

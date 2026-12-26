@@ -5,12 +5,13 @@ import type {
   PracticeProblem,
   ReviewEvent,
   StudyNote,
+  StudyPlanTask,
   Subject,
 } from '../types';
 import { blobToDataUrl, dataUrlToBlob } from './utils';
 
 const DB_NAME = 'personal-revision-hub-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   subjects: 'subjects',
@@ -19,6 +20,7 @@ const STORES = {
   problems: 'problems',
   errorLogs: 'errorLogs',
   reviewEvents: 'reviewEvents',
+  studyPlanTasks: 'studyPlanTasks',
   meta: 'meta',
 } as const;
 
@@ -30,6 +32,7 @@ export interface LoadedWorkspaceData {
   problems: PracticeProblem[];
   errorLogs: ErrorLogEntry[];
   reviewEvents: ReviewEvent[];
+  studyPlanTasks: StudyPlanTask[];
   initialized: boolean;
 }
 
@@ -61,6 +64,10 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.reviewEvents)) {
         const s = db.createObjectStore(STORES.reviewEvents, { keyPath: 'id' });
+        s.createIndex('by_subject', 'subjectId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(STORES.studyPlanTasks)) {
+        const s = db.createObjectStore(STORES.studyPlanTasks, { keyPath: 'id' });
         s.createIndex('by_subject', 'subjectId', { unique: false });
       }
       if (!db.objectStoreNames.contains(STORES.meta)) {
@@ -146,12 +153,13 @@ function clearStores(db: IDBDatabase, storeNames: StoreName[]): Promise<void> {
 
 export async function loadWorkspaceData(): Promise<LoadedWorkspaceData> {
   const db = await openDB();
-  const [subjects, notes, problems, errorLogs, reviewEvents, meta] = await Promise.all([
+  const [subjects, notes, problems, errorLogs, reviewEvents, studyPlanTasks, meta] = await Promise.all([
     getAllFromStore<Subject>(db, STORES.subjects),
     getAllFromStore<StudyNote>(db, STORES.notes),
     getAllFromStore<PracticeProblem>(db, STORES.problems),
     getAllFromStore<ErrorLogEntry>(db, STORES.errorLogs),
     getAllFromStore<ReviewEvent>(db, STORES.reviewEvents),
+    getAllFromStore<StudyPlanTask>(db, STORES.studyPlanTasks),
     getByKey<{ key: string; value: boolean }>(db, STORES.meta, 'initialized'),
   ]);
   return {
@@ -160,6 +168,7 @@ export async function loadWorkspaceData(): Promise<LoadedWorkspaceData> {
     problems: problems.sort((a, b) => b.updatedAt - a.updatedAt),
     errorLogs: errorLogs.sort((a, b) => b.updatedAt - a.updatedAt),
     reviewEvents: reviewEvents.sort((a, b) => b.reviewedAt - a.reviewedAt),
+    studyPlanTasks: studyPlanTasks.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt),
     initialized: Boolean(meta?.value),
   };
 }
@@ -180,6 +189,7 @@ export async function deleteSubjectCascade(
   problems: PracticeProblem[],
   errorLogs: ErrorLogEntry[],
   reviewEvents: ReviewEvent[],
+  studyPlanTasks: StudyPlanTask[] = [],
 ): Promise<void> {
   const db = await openDB();
   const noteIds = notes.filter((n) => n.subjectId === subjectId).map((n) => n.id);
@@ -189,6 +199,7 @@ export async function deleteSubjectCascade(
   const problemIds = problems.filter((p) => p.subjectId === subjectId).map((p) => p.id);
   const errorIds = errorLogs.filter((e) => e.subjectId === subjectId).map((e) => e.id);
   const eventIds = reviewEvents.filter((e) => e.subjectId === subjectId).map((e) => e.id);
+  const taskIds = studyPlanTasks.filter((t) => t.subjectId === subjectId).map((t) => t.id);
 
   await Promise.all([
     deleteByKey(db, STORES.subjects, subjectId),
@@ -197,6 +208,7 @@ export async function deleteSubjectCascade(
     deleteMany(db, STORES.problems, problemIds),
     deleteMany(db, STORES.errorLogs, errorIds),
     deleteMany(db, STORES.reviewEvents, eventIds),
+    deleteMany(db, STORES.studyPlanTasks, taskIds),
   ]);
 }
 
@@ -257,12 +269,33 @@ export async function saveReviewEvent(event: ReviewEvent): Promise<void> {
   await putRecord(db, STORES.reviewEvents, event);
 }
 
+export async function saveStudyPlanTask(task: StudyPlanTask): Promise<void> {
+  const db = await openDB();
+  await putRecord(db, STORES.studyPlanTasks, task);
+}
+
+export async function saveStudyPlanTasksBulk(tasks: StudyPlanTask[]): Promise<void> {
+  const db = await openDB();
+  await putMany(db, STORES.studyPlanTasks, tasks);
+}
+
+export async function deleteStudyPlanTaskRecord(taskId: string): Promise<void> {
+  const db = await openDB();
+  await deleteByKey(db, STORES.studyPlanTasks, taskId);
+}
+
+export async function deleteStudyPlanTasksBulk(taskIds: string[]): Promise<void> {
+  const db = await openDB();
+  await deleteMany(db, STORES.studyPlanTasks, taskIds);
+}
+
 export async function seedDatabase(data: {
   subjects: Subject[];
   notes: StudyNote[];
   problems: PracticeProblem[];
   errorLogs: ErrorLogEntry[];
   reviewEvents: ReviewEvent[];
+  studyPlanTasks?: StudyPlanTask[];
 }): Promise<void> {
   const db = await openDB();
   await Promise.all([
@@ -271,6 +304,7 @@ export async function seedDatabase(data: {
     putMany(db, STORES.problems, data.problems),
     putMany(db, STORES.errorLogs, data.errorLogs),
     putMany(db, STORES.reviewEvents, data.reviewEvents),
+    putMany(db, STORES.studyPlanTasks, data.studyPlanTasks ?? []),
     putRecord(db, STORES.meta, { key: 'initialized', value: true }),
   ]);
 }
@@ -284,18 +318,20 @@ export async function clearAllWorkspaceData(): Promise<void> {
     STORES.problems,
     STORES.errorLogs,
     STORES.reviewEvents,
+    STORES.studyPlanTasks,
   ]);
   await putRecord(db, STORES.meta, { key: 'initialized', value: true });
 }
 
 export async function buildBackupPayload(includeAttachments = true): Promise<BackupPayload> {
   const db = await openDB();
-  const [subjects, notes, problems, errorLogs, reviewEvents, blobs] = await Promise.all([
+  const [subjects, notes, problems, errorLogs, reviewEvents, studyPlanTasks, blobs] = await Promise.all([
     getAllFromStore<Subject>(db, STORES.subjects),
     getAllFromStore<StudyNote>(db, STORES.notes),
     getAllFromStore<PracticeProblem>(db, STORES.problems),
     getAllFromStore<ErrorLogEntry>(db, STORES.errorLogs),
     getAllFromStore<ReviewEvent>(db, STORES.reviewEvents),
+    getAllFromStore<StudyPlanTask>(db, STORES.studyPlanTasks),
     includeAttachments ? getAllFromStore<NoteBlobRecord>(db, STORES.noteBlobs) : Promise.resolve([]),
   ]);
 
@@ -311,7 +347,7 @@ export async function buildBackupPayload(includeAttachments = true): Promise<Bac
     : undefined;
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     app: 'Personal Revision Hub',
     exportedAt: new Date().toISOString(),
     includesAttachments: includeAttachments,
@@ -320,6 +356,7 @@ export async function buildBackupPayload(includeAttachments = true): Promise<Bac
     problems,
     errorLogs,
     reviewEvents,
+    studyPlanTasks,
     attachments,
   };
 }
@@ -327,7 +364,7 @@ export async function buildBackupPayload(includeAttachments = true): Promise<Bac
 export async function restoreBackupPayload(
   payload: BackupPayload,
   mode: 'merge' | 'replace',
-): Promise<{ counts: { subjects: number; notes: number; problems: number; errorLogs: number; attachments: number } }> {
+): Promise<{ counts: { subjects: number; notes: number; problems: number; errorLogs: number; studyPlanTasks: number; attachments: number } }> {
   const db = await openDB();
   if (mode === 'replace') {
     await clearStores(db, [
@@ -337,6 +374,7 @@ export async function restoreBackupPayload(
       STORES.problems,
       STORES.errorLogs,
       STORES.reviewEvents,
+      STORES.studyPlanTasks,
     ]);
   }
 
@@ -360,6 +398,7 @@ export async function restoreBackupPayload(
   const problems = Array.isArray(payload.problems) ? payload.problems : [];
   const errorLogs = Array.isArray(payload.errorLogs) ? payload.errorLogs : [];
   const reviewEvents = Array.isArray(payload.reviewEvents) ? payload.reviewEvents : [];
+  const studyPlanTasks = Array.isArray(payload.studyPlanTasks) ? payload.studyPlanTasks : [];
 
   await Promise.all([
     putMany(db, STORES.subjects, subjects),
@@ -368,6 +407,7 @@ export async function restoreBackupPayload(
     putMany(db, STORES.problems, problems),
     putMany(db, STORES.errorLogs, errorLogs),
     putMany(db, STORES.reviewEvents, reviewEvents),
+    putMany(db, STORES.studyPlanTasks, studyPlanTasks),
     putRecord(db, STORES.meta, { key: 'initialized', value: true }),
   ]);
 
@@ -377,6 +417,7 @@ export async function restoreBackupPayload(
       notes: notes.length,
       problems: problems.length,
       errorLogs: errorLogs.length,
+      studyPlanTasks: studyPlanTasks.length,
       attachments: blobRecords.length,
     },
   };

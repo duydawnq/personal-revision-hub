@@ -214,7 +214,7 @@ export function SubjectOverviewTab({
                 <h3 style={{ fontSize: 14.5, fontWeight: 650 }}>Review Targets</h3>
               </div>
               <button type="button" className="btn btn-ghost btn-sm" onClick={onEditSubject}>
-                Edit
+                Plan &amp; Date
               </button>
             </div>
 

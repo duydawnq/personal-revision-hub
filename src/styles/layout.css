@@ -844,6 +844,87 @@
   opacity: 0.56;
 }
 
+/* Study Plan & Test Date Controls */
+.weekday-pills {
+  display: inline-flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.weekday-pill {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.weekday-pill:hover {
+  background: var(--bg-hover);
+}
+.weekday-pill.active {
+  background: var(--subject-color, var(--accent));
+  border-color: var(--subject-color, var(--accent));
+  color: #fff;
+}
+
+.plan-day-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.plan-test-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1.5px dashed var(--accent);
+  font-size: 13.5px;
+}
+
+.plan-task-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  flex-wrap: wrap;
+}
+.plan-task-row.done {
+  opacity: 0.65;
+}
+
+.plan-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-input);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.plan-check:hover {
+  border-color: var(--accent);
+}
+
+/* NotebookLM import scroll list */
+.notebooklm-list {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 /* Mobile drawer state */
 .mobile-pane-switch {
   display: none;

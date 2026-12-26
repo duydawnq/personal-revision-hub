@@ -10,6 +10,7 @@ interface BackupModalProps {
     notes: number;
     problems: number;
     errorLogs: number;
+    studyPlanTasks: number;
   };
   onClose: () => void;
   onDataChanged: (message: string) => Promise<void>;
@@ -100,6 +101,9 @@ export function BackupModal({
               </span>
               <span className="badge">
                 <strong>{counts.errorLogs}</strong> error entries
+              </span>
+              <span className="badge">
+                <strong>{counts.studyPlanTasks}</strong> plan tasks
               </span>
             </div>
           </div>

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   BookOpen,
+  CalendarClock,
   LayoutDashboard,
   Layers,
   Play,
@@ -17,6 +18,7 @@ import type {
   PracticeProblem,
   ReviewEvent,
   StudyNote,
+  StudyPlanTask,
   Subject,
   SubjectTab,
 } from '../types';
@@ -24,6 +26,7 @@ import { computeSubjectStats } from '../lib/srs';
 import { hexToRgba } from '../lib/utils';
 import { SubjectIcon } from './SubjectIcon';
 import { SubjectOverviewTab } from './tabs/SubjectOverviewTab';
+import { StudyPlanTab } from './tabs/StudyPlanTab';
 import { NotesLibraryTab } from './tabs/NotesLibraryTab';
 import { PracticeBankTab } from './tabs/PracticeBankTab';
 import { ErrorLogTab } from './tabs/ErrorLogTab';
@@ -35,12 +38,15 @@ interface SubjectWorkspaceProps {
   problems: PracticeProblem[];
   errorLogs: ErrorLogEntry[];
   reviewEvents: ReviewEvent[];
+  studyPlanTasks: StudyPlanTask[];
   pendingNoteOpen?: { noteId: string; section?: string } | null;
   onClearPendingNote: () => void;
   onChangeTab: (tab: SubjectTab) => void;
   onEditSubject: () => void;
+  onUpdateSubject: (subject: Subject) => Promise<void>;
   onRestoreSubject: () => Promise<void>;
   onUploadNote: () => void;
+  onOpenNotebookLM: () => void;
   onUpdateNote: (note: StudyNote) => Promise<void>;
   onDeleteNote: (note: StudyNote) => void;
   onGenerateProblems: (noteIds?: string[]) => void;
@@ -57,6 +63,13 @@ interface SubjectWorkspaceProps {
   onDeleteError: (entry: ErrorLogEntry) => void;
   onCycleErrorStatus: (entry: ErrorLogEntry, nextStatus: ErrorStatus) => Promise<void>;
   onConvertErrorToProblem: (entry: ErrorLogEntry) => void;
+  onReplacePlan: (
+    nextTasks: StudyPlanTask[],
+    removedIds: string[],
+    message: string,
+  ) => Promise<void>;
+  onSaveTask: (task: StudyPlanTask) => Promise<void>;
+  onDeleteTask: (taskId: string) => Promise<void>;
 }
 
 export function SubjectWorkspace({
@@ -66,12 +79,15 @@ export function SubjectWorkspace({
   problems,
   errorLogs,
   reviewEvents,
+  studyPlanTasks,
   pendingNoteOpen,
   onClearPendingNote,
   onChangeTab,
   onEditSubject,
+  onUpdateSubject,
   onRestoreSubject,
   onUploadNote,
+  onOpenNotebookLM,
   onUpdateNote,
   onDeleteNote,
   onGenerateProblems,
@@ -84,6 +100,9 @@ export function SubjectWorkspace({
   onDeleteError,
   onCycleErrorStatus,
   onConvertErrorToProblem,
+  onReplacePlan,
+  onSaveTask,
+  onDeleteTask,
 }: SubjectWorkspaceProps) {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [activeNoteSection, setActiveNoteSection] = useState<string | undefined>();
@@ -237,6 +256,17 @@ export function SubjectWorkspace({
           </button>
           <button
             type="button"
+            className={`tab-btn ${tab === 'plan' ? 'active' : ''}`}
+            onClick={() => onChangeTab('plan')}
+          >
+            <CalendarClock size={15} />
+            Study Plan
+            {studyPlanTasks.filter((t) => !t.completed).length > 0 && (
+              <span className="tab-count">{studyPlanTasks.filter((t) => !t.completed).length}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={`tab-btn ${tab === 'notes' ? 'active' : ''}`}
             onClick={() => onChangeTab('notes')}
           >
@@ -278,7 +308,25 @@ export function SubjectWorkspace({
           onUploadNote={onUploadNote}
           onGenerateProblems={() => onGenerateProblems()}
           onGoToErrors={() => onChangeTab('errors')}
-          onEditSubject={onEditSubject}
+          onEditSubject={() => onChangeTab('plan')}
+        />
+      )}
+
+      {tab === 'plan' && (
+        <StudyPlanTab
+          subject={subject}
+          notes={notes}
+          problems={problems}
+          errorLogs={errorLogs}
+          tasks={studyPlanTasks}
+          onUpdateSubject={onUpdateSubject}
+          onReplacePlan={onReplacePlan}
+          onSaveTask={onSaveTask}
+          onDeleteTask={onDeleteTask}
+          onStartTopicPractice={handleStartTopicPractice}
+          onStartAllPractice={handleStartDuePractice}
+          onOpenNote={(id) => openNoteJump(id)}
+          onGoToErrors={() => onChangeTab('errors')}
         />
       )}
 
@@ -293,6 +341,7 @@ export function SubjectWorkspace({
             setActiveNoteSection(undefined);
           }}
           onUploadNote={onUploadNote}
+          onOpenNotebookLM={onOpenNotebookLM}
           onUpdateNote={onUpdateNote}
           onDeleteNote={onDeleteNote}
           onGenerateFromNotes={(ids) => onGenerateProblems(ids)}

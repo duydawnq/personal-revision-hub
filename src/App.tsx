@@ -9,6 +9,7 @@ import type {
   PracticeSessionConfig,
   ReviewEvent,
   StudyNote,
+  StudyPlanTask,
   Subject,
   SubjectTab,
   ThemeMode,
@@ -19,6 +20,8 @@ import {
   deleteErrorLogRecord,
   deleteNoteRecord,
   deleteProblemRecord,
+  deleteStudyPlanTaskRecord,
+  deleteStudyPlanTasksBulk,
   deleteSubjectCascade,
   loadWorkspaceData,
   saveErrorLog,
@@ -26,6 +29,8 @@ import {
   saveProblem,
   saveProblemsBulk,
   saveReviewEvent,
+  saveStudyPlanTask,
+  saveStudyPlanTasksBulk,
   saveSubject,
   seedDatabase,
 } from './lib/db';
@@ -42,6 +47,7 @@ import { ProblemEditorModal } from './components/ProblemEditorModal';
 import { ErrorLogModal } from './components/ErrorLogModal';
 import { PracticeSession } from './components/PracticeSession';
 import { BackupModal } from './components/BackupModal';
+import { NotebookLMModal } from './components/NotebookLMModal';
 
 const THEME_STORAGE_KEY = 'revision-hub-theme';
 
@@ -59,6 +65,7 @@ export function App() {
   const [problems, setProblems] = useState<PracticeProblem[]>([]);
   const [errorLogs, setErrorLogs] = useState<ErrorLogEntry[]>([]);
   const [reviewEvents, setReviewEvents] = useState<ReviewEvent[]>([]);
+  const [studyPlanTasks, setStudyPlanTasks] = useState<StudyPlanTask[]>([]);
 
   const [route, setRoute] = useState<ActiveRoute>({ view: 'home' });
   const [theme, setTheme] = useState<ThemeMode>(() => {
@@ -86,6 +93,7 @@ export function App() {
     prefillProblem?: PracticeProblem;
   } | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [notebookLMSubjectId, setNotebookLMSubjectId] = useState<string | null | undefined>(undefined);
   const [practiceSession, setPracticeSession] = useState<PracticeSessionConfig | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmDialogState | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -105,6 +113,7 @@ export function App() {
     setProblems(data.problems);
     setErrorLogs(data.errorLogs);
     setReviewEvents(data.reviewEvents);
+    setStudyPlanTasks(data.studyPlanTasks);
     return data;
   }, []);
 
@@ -130,6 +139,7 @@ export function App() {
           setProblems(data.problems);
           setErrorLogs(data.errorLogs);
           setReviewEvents(data.reviewEvents);
+          setStudyPlanTasks(data.studyPlanTasks);
         }
       } catch (err) {
         if (mounted) {
@@ -186,6 +196,10 @@ export function App() {
     () => (activeSubject ? reviewEvents.filter((e) => e.subjectId === activeSubject.id) : []),
     [activeSubject, reviewEvents],
   );
+  const subjectTasks = useMemo(
+    () => (activeSubject ? studyPlanTasks.filter((t) => t.subjectId === activeSubject.id) : []),
+    [activeSubject, studyPlanTasks],
+  );
 
   // Handlers: Subjects
   const handleSaveSubject = async (subject: Subject) => {
@@ -211,12 +225,13 @@ export function App() {
       message: `This permanently deletes the subject space along with ${nCount} note${nCount === 1 ? '' : 's'}, ${pCount} practice problem${pCount === 1 ? '' : 's'}, and its error log.`,
       confirmLabel: 'Delete Permanently',
       onConfirm: async () => {
-        await deleteSubjectCascade(subject.id, notes, problems, errorLogs, reviewEvents);
+        await deleteSubjectCascade(subject.id, notes, problems, errorLogs, reviewEvents, studyPlanTasks);
         setSubjects((prev) => prev.filter((s) => s.id !== subject.id));
         setNotes((prev) => prev.filter((n) => n.subjectId !== subject.id));
         setProblems((prev) => prev.filter((p) => p.subjectId !== subject.id));
         setErrorLogs((prev) => prev.filter((e) => e.subjectId !== subject.id));
         setReviewEvents((prev) => prev.filter((e) => e.subjectId !== subject.id));
+        setStudyPlanTasks((prev) => prev.filter((t) => t.subjectId !== subject.id));
         setSubjectModal(null);
         if (route.view === 'subject' && route.subjectId === subject.id) {
           setRoute({ view: 'home' });
@@ -236,6 +251,62 @@ export function App() {
         : [note, ...prev];
     });
     pushToast(`Saved note "${note.title}".`, 'success');
+  };
+
+  // Handlers: Study Plan Tasks
+  const handleSaveTask = async (task: StudyPlanTask) => {
+    await saveStudyPlanTask(task);
+    setStudyPlanTasks((prev) => {
+      const exists = prev.some((t) => t.id === task.id);
+      const next = exists
+        ? prev.map((t) => (t.id === task.id ? task : t))
+        : [...prev, task];
+      return next.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+    });
+  };
+
+  const handleDeleteTask = async (taskId: string) => {
+    await deleteStudyPlanTaskRecord(taskId);
+    setStudyPlanTasks((prev) => prev.filter((t) => t.id !== taskId));
+  };
+
+  const handleReplacePlan = async (
+    nextTasks: StudyPlanTask[],
+    removedIds: string[],
+    message: string,
+  ) => {
+    await Promise.all([
+      deleteStudyPlanTasksBulk(removedIds),
+      saveStudyPlanTasksBulk(nextTasks),
+    ]);
+    const removedSet = new Set(removedIds);
+    setStudyPlanTasks((prev) =>
+      [...prev.filter((t) => !removedSet.has(t.id)), ...nextTasks].sort(
+        (a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt,
+      ),
+    );
+    pushToast(message, 'success');
+  };
+
+  // Handlers: NotebookLM Import
+  const handleNotebookLMImport = async (
+    importedNotes: StudyNote[],
+    targetSubjectId: string,
+    generateAfter: boolean,
+  ) => {
+    await Promise.all(importedNotes.map((n) => saveNote(n)));
+    setNotes((prev) => [...importedNotes, ...prev]);
+    setRoute({ view: 'subject', subjectId: targetSubjectId, tab: 'notes' });
+    pushToast(
+      `Transferred ${importedNotes.length} note${importedNotes.length === 1 ? '' : 's'} from NotebookLM.`,
+      'success',
+    );
+    if (generateAfter && importedNotes.length > 0) {
+      setGeneratorModal({
+        subjectId: targetSubjectId,
+        initialNoteIds: importedNotes.map((n) => n.id),
+      });
+    }
   };
 
   const handleRequestDeleteNote = (note: StudyNote) => {
@@ -379,6 +450,7 @@ export function App() {
     setProblems([]);
     setErrorLogs([]);
     setReviewEvents([]);
+    setStudyPlanTasks([]);
     setRoute({ view: 'home' });
     pushToast('Workspace cleared. Start fresh anytime!', 'info');
   };
@@ -462,6 +534,9 @@ export function App() {
           setRoute({ view: 'subject', subjectId, tab: 'overview' })
         }
         onNewSubject={() => setSubjectModal({})}
+        onOpenNotebookLM={() =>
+          setNotebookLMSubjectId(route.view === 'subject' ? route.subjectId : null)
+        }
         onOpenBackup={() => setBackupOpen(true)}
         onToggleTheme={toggleTheme}
       />
@@ -501,6 +576,7 @@ export function App() {
               problems={problems}
               errorLogs={errorLogs}
               reviewEvents={reviewEvents}
+              studyPlanTasks={studyPlanTasks}
               onOpenSubject={(subjectId, tab: SubjectTab = 'overview') =>
                 setRoute({ view: 'subject', subjectId, tab })
               }
@@ -509,6 +585,7 @@ export function App() {
                 setRoute({ view: 'subject', subjectId, tab: 'notes' });
                 setPendingNoteOpen({ noteId });
               }}
+              onToggleTask={handleSaveTask}
               onNewSubject={() => setSubjectModal({})}
               onLoadSamples={handleLoadSamples}
             />
@@ -520,16 +597,19 @@ export function App() {
               problems={subjectProblems}
               errorLogs={subjectErrors}
               reviewEvents={subjectEvents}
+              studyPlanTasks={subjectTasks}
               pendingNoteOpen={pendingNoteOpen}
               onClearPendingNote={() => setPendingNoteOpen(null)}
               onChangeTab={(tab) =>
                 setRoute({ view: 'subject', subjectId: activeSubject.id, tab })
               }
               onEditSubject={() => setSubjectModal({ existing: activeSubject })}
+              onUpdateSubject={handleSaveSubject}
               onRestoreSubject={async () => {
                 await handleSaveSubject({ ...activeSubject, archived: false, updatedAt: Date.now() });
               }}
               onUploadNote={() => setNoteUploadSubjectId(activeSubject.id)}
+              onOpenNotebookLM={() => setNotebookLMSubjectId(activeSubject.id)}
               onUpdateNote={handleSaveNote}
               onDeleteNote={handleRequestDeleteNote}
               onGenerateProblems={(initialNoteIds) =>
@@ -550,6 +630,9 @@ export function App() {
               onDeleteError={handleRequestDeleteError}
               onCycleErrorStatus={handleCycleErrorStatus}
               onConvertErrorToProblem={handleConvertErrorToProblem}
+              onReplacePlan={handleReplacePlan}
+              onSaveTask={handleSaveTask}
+              onDeleteTask={handleDeleteTask}
             />
           )}
         </main>
@@ -647,6 +730,16 @@ export function App() {
         />
       )}
 
+      {notebookLMSubjectId !== undefined && (
+        <NotebookLMModal
+          subjects={subjects}
+          defaultSubjectId={notebookLMSubjectId ?? undefined}
+          onClose={() => setNotebookLMSubjectId(undefined)}
+          onCreateSubject={handleSaveSubject}
+          onImportNotes={handleNotebookLMImport}
+        />
+      )}
+
       {backupOpen && (
         <BackupModal
           counts={{
@@ -654,6 +747,7 @@ export function App() {
             notes: notes.length,
             problems: problems.length,
             errorLogs: errorLogs.length,
+            studyPlanTasks: studyPlanTasks.length,
           }}
           onClose={() => setBackupOpen(false)}
           onDataChanged={async (msg) => {

@@ -1,0 +1,381 @@
+import type {
+  ErrorLogEntry,
+  PracticeProblem,
+  StudyNote,
+  StudyPlanTask,
+  Subject,
+} from '../types';
+import { computeTopicStats } from './srs';
+import { uid } from './utils';
+
+export const DEFAULT_STUDY_WEEKDAYS = [1, 2, 3, 4, 5, 6]; // Mon–Sat
+
+export const WEEKDAY_LABELS = [
+  { day: 0, short: 'Sun', letter: 'S' },
+  { day: 1, short: 'Mon', letter: 'M' },
+  { day: 2, short: 'Tue', letter: 'T' },
+  { day: 3, short: 'Wed', letter: 'W' },
+  { day: 4, short: 'Thu', letter: 'T' },
+  { day: 5, short: 'Fri', letter: 'F' },
+  { day: 6, short: 'Sat', letter: 'S' },
+];
+
+export interface StudyPlanOptions {
+  testDate: string; // ISO YYYY-MM-DD
+  testLabel?: string;
+  startDate?: string; // ISO YYYY-MM-DD (defaults to today)
+  studyWeekdays: number[]; // 0=Sun..6=Sat
+  minutesPerDay: number;
+  includeMockExam: boolean;
+}
+
+export function todayIsoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function parseIsoDateLocal(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function toIsoDateLocal(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+export function addDaysIso(iso: string, days: number): string {
+  const d = parseIsoDateLocal(iso);
+  d.setDate(d.getDate() + days);
+  return toIsoDateLocal(d);
+}
+
+export function formatPlanDayHeading(iso: string): { primary: string; secondary: string; isToday: boolean; isPast: boolean } {
+  const today = todayIsoDate();
+  const d = parseIsoDateLocal(iso);
+  const diff = Math.round(
+    (d.getTime() - parseIsoDateLocal(today).getTime()) / 86_400_000,
+  );
+  const weekday = d.toLocaleDateString(undefined, { weekday: 'short' });
+  const dateStr = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  if (diff === 0) return { primary: 'Today', secondary: `${weekday}, ${dateStr}`, isToday: true, isPast: false };
+  if (diff === 1) return { primary: 'Tomorrow', secondary: `${weekday}, ${dateStr}`, isToday: false, isPast: false };
+  if (diff === -1) return { primary: 'Yesterday', secondary: `${weekday}, ${dateStr}`, isToday: false, isPast: true };
+  return {
+    primary: `${weekday}, ${dateStr}`,
+    secondary: diff > 0 ? `In ${diff} days` : `${Math.abs(diff)}d ago`,
+    isToday: false,
+    isPast: diff < 0,
+  };
+}
+
+/**
+ * Generates a realistic, backward-scheduled study plan up to the custom test date.
+ * Prioritizes weaker topics earlier so spaced repetition can reinforce them before exam day,
+ * schedules note learning for notes without problems, weaves in open error reviews,
+ * and caps the final day(s) with a mock exam & light formula/summary refresh.
+ */
+export function generateStudyPlan(
+  subject: Subject,
+  notes: StudyNote[],
+  problems: PracticeProblem[],
+  errorLogs: ErrorLogEntry[],
+  options: StudyPlanOptions,
+): StudyPlanTask[] {
+  const now = Date.now();
+  const start = options.startDate || todayIsoDate();
+  const target = options.testDate;
+  if (!target) return [];
+
+  const startDateObj = parseIsoDateLocal(start);
+  const targetDateObj = parseIsoDateLocal(target);
+  const spanDays = Math.round((targetDateObj.getTime() - startDateObj.getTime()) / 86_400_000);
+  if (spanDays < 0) return [];
+
+  const allowedWeekdays = new Set(
+    options.studyWeekdays.length > 0 ? options.studyWeekdays : [0, 1, 2, 3, 4, 5, 6],
+  );
+  const minutesBudget = Math.max(15, Math.min(360, options.minutesPerDay || 45));
+
+  // Build list of available study dates strictly BEFORE test day (or include today if spanDays === 0)
+  const studyDates: string[] = [];
+  if (spanDays === 0) {
+    studyDates.push(start);
+  } else {
+    for (let i = 0; i < spanDays; i++) {
+      const d = new Date(startDateObj);
+      d.setDate(startDateObj.getDate() + i);
+      if (allowedWeekdays.has(d.getDay())) {
+        studyDates.push(toIsoDateLocal(d));
+      }
+    }
+    // Fallback if user selected zero matching weekdays in a short range
+    if (studyDates.length === 0) {
+      for (let i = 0; i < spanDays; i++) {
+        studyDates.push(addDaysIso(start, i));
+      }
+    }
+  }
+
+  // Cap ultra-long horizons to next 60 study sessions so plans stay crisp & actionable
+  const activeDates = studyDates.length > 60 ? studyDates.slice(0, 60) : studyDates;
+  const testLabel = options.testLabel?.trim() || subject.targetLabel?.trim() || 'Test';
+
+  const makeTask = (
+    date: string,
+    title: string,
+    taskType: StudyPlanTask['taskType'],
+    estimatedMinutes: number,
+    extra: Partial<Pick<StudyPlanTask, 'topic' | 'targetCount' | 'sourceNoteId'>> = {},
+  ): StudyPlanTask => ({
+    id: uid('task'),
+    subjectId: subject.id,
+    date,
+    title,
+    taskType,
+    estimatedMinutes: Math.max(10, Math.round(estimatedMinutes)),
+    completed: false,
+    autoGenerated: true,
+    createdAt: now,
+    updatedAt: now,
+    ...extra,
+  });
+
+  const tasks: StudyPlanTask[] = [];
+  const topicStats = computeTopicStats(problems).sort((a, b) => b.weaknessScore - a.weaknessScore);
+  const openErrors = errorLogs.filter((e) => e.status !== 'Resolved');
+
+  const noteProblemCounts = new Map<string, number>();
+  for (const p of problems) {
+    if (p.sourceNoteId) noteProblemCounts.set(p.sourceNoteId, (noteProblemCounts.get(p.sourceNoteId) ?? 0) + 1);
+  }
+  const orderedNotes = [...notes].sort(
+    (a, b) => (noteProblemCounts.get(a.id) ?? 0) - (noteProblemCounts.get(b.id) ?? 0),
+  );
+
+  // Reserve final day (or final 2 days when >= 5 study days) for Mock Test & Light Review
+  let reserveDays = 0;
+  if (options.includeMockExam && activeDates.length >= 2) {
+    reserveDays = activeDates.length >= 5 ? 2 : 1;
+  }
+  const coreDates = activeDates.slice(0, activeDates.length - reserveDays);
+  const finalDates = activeDates.slice(activeDates.length - reserveDays);
+
+  // Build ordered queue of high-impact study blocks
+  const queue: Array<{
+    title: string;
+    taskType: StudyPlanTask['taskType'];
+    minutes: number;
+    topic?: string;
+    targetCount?: number;
+    sourceNoteId?: string;
+  }> = [];
+
+  // Phase 1: Weak topic drills first
+  for (const t of topicStats) {
+    queue.push({
+      title: `Drill weak topic: ${t.topic}`,
+      taskType: t.needsReview > 0 || t.masteryPercent < 60 ? 'Practice' : 'Review',
+      minutes: Math.min(minutesBudget, Math.max(15, t.total * 6)),
+      topic: t.topic,
+      targetCount: Math.max(2, t.due || t.total),
+    });
+  }
+
+  // Phase 2: Study & summarize notes (especially notes without linked problems yet)
+  for (const n of orderedNotes) {
+    const linked = noteProblemCounts.get(n.id) ?? 0;
+    queue.push({
+      title: linked === 0 ? `Read & extract problems: ${n.title}` : `Review key concepts: ${n.title}`,
+      taskType: 'Learn',
+      minutes: Math.min(minutesBudget, 25),
+      topic: n.chapter,
+      sourceNoteId: n.id,
+      targetCount: 1,
+    });
+  }
+
+  // Phase 3: Error log review sweep
+  if (openErrors.length > 0) {
+    queue.push({
+      title: `Resolve ${openErrors.length} open error${openErrors.length === 1 ? '' : 's'} in Error Log`,
+      taskType: 'Error Review',
+      minutes: Math.min(minutesBudget, Math.max(15, openErrors.length * 8)),
+      targetCount: openErrors.length,
+    });
+  }
+
+  // If subject is brand-new with no notes/problems yet, build clean starter milestones
+  if (queue.length === 0) {
+    const starterLabels: Array<{ title: string; type: StudyPlanTask['taskType'] }> = [
+      { title: `Upload core notes & syllabus for ${subject.name}`, type: 'Learn' },
+      { title: `Extract practice problems from uploaded notes`, type: 'Practice' },
+      { title: `First spaced-repetition review session`, type: 'Review' },
+      { title: `Capture tricky concepts in Error Log`, type: 'Error Review' },
+    ];
+    for (const s of starterLabels) {
+      queue.push({
+        title: s.title,
+        taskType: s.type,
+        minutes: Math.min(minutesBudget, 25),
+      });
+    }
+  }
+
+  // Distribute core work across coreDates, repeating spaced-repetition cycles when days remain
+  if (coreDates.length > 0) {
+    let qIdx = 0;
+    let cycle = 1;
+    for (let dayIdx = 0; dayIdx < coreDates.length; dayIdx++) {
+      const date = coreDates[dayIdx];
+      let usedMin = 0;
+      let added = 0;
+
+      while (usedMin < minutesBudget * 0.85 && added < 3) {
+        if (qIdx >= queue.length) {
+          // Next spaced repetition cycle: revisit due/weak topics + mixed practice
+          cycle += 1;
+          if (topicStats.length > 0) {
+            const pick = topicStats[(dayIdx + cycle) % topicStats.length];
+            const itemMinutes = Math.min(minutesBudget - usedMin, 25);
+            if (itemMinutes < 10 && added > 0) break;
+            tasks.push(
+              makeTask(
+                date,
+                `Spaced review (round ${cycle}): ${pick.topic}`,
+                'Review',
+                Math.max(15, itemMinutes),
+                {
+                  topic: pick.topic,
+                  targetCount: Math.max(2, Math.min(subject.dailyReviewGoal || 6, pick.total)),
+                },
+              ),
+            );
+            usedMin += Math.max(15, itemMinutes);
+            added += 1;
+          } else {
+            const itemMinutes = Math.min(minutesBudget - usedMin, 25);
+            if (itemMinutes < 10 && added > 0) break;
+            tasks.push(
+              makeTask(
+                date,
+                `Daily practice & review (${subject.name})`,
+                'Practice',
+                Math.max(15, itemMinutes),
+                { targetCount: subject.dailyReviewGoal || 6 },
+              ),
+            );
+            usedMin += Math.max(15, itemMinutes);
+            added += 1;
+          }
+          continue;
+        }
+
+        const next = queue[qIdx];
+        if (added > 0 && usedMin + next.minutes > minutesBudget + 10) break;
+        tasks.push(
+          makeTask(date, next.title, next.taskType, next.minutes, {
+            topic: next.topic,
+            targetCount: next.targetCount,
+            sourceNoteId: next.sourceNoteId,
+          }),
+        );
+        usedMin += next.minutes;
+        qIdx += 1;
+        added += 1;
+      }
+    }
+  }
+
+  // Final pre-test mock & error sweep
+  if (finalDates.length === 2) {
+    tasks.push(
+      makeTask(
+        finalDates[0],
+        `Timed Mock Test — ${testLabel}`,
+        'Mock Test',
+        Math.min(Math.max(30, minutesBudget), 90),
+        { targetCount: Math.max(5, problems.length) },
+      ),
+    );
+    if (openErrors.length > 0) {
+      tasks.push(
+        makeTask(
+          finalDates[0],
+          'Review missed items from mock & Error Log',
+          'Error Review',
+          20,
+          { targetCount: openErrors.length },
+        ),
+      );
+    }
+    tasks.push(
+      makeTask(
+        finalDates[1],
+        `Final light formula/key-concept refresh before ${testLabel}`,
+        'Review',
+        Math.min(30, minutesBudget),
+        { targetCount: Math.min(subject.dailyReviewGoal || 8, Math.max(4, problems.length)) },
+      ),
+    );
+  } else if (finalDates.length === 1) {
+    tasks.push(
+      makeTask(
+        finalDates[0],
+        `Final Mock & Confidence Check — ${testLabel}`,
+        'Mock Test',
+        Math.min(Math.max(25, minutesBudget), 60),
+        { targetCount: Math.max(4, problems.length) },
+      ),
+    );
+  }
+
+  return tasks;
+}
+
+/**
+ * Generates an RFC 5545 .ics calendar file containing the test date and study plan tasks.
+ */
+export function buildStudyPlanIcs(subject: Subject, tasks: StudyPlanTask[]): string {
+  const esc = (s: string) =>
+    s.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
+  const compactDate = (iso: string) => iso.replace(/-/g, '');
+  const nextDayCompact = (iso: string) => compactDate(addDaysIso(iso, 1));
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Personal Revision Hub//Study Planner//EN',
+    'CALSCALE:GREGORIAN',
+    `X-WR-CALNAME:${esc(subject.name)} Study Plan`,
+  ];
+
+  if (subject.targetDate) {
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:test-${subject.id}@revision-hub`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${compactDate(subject.targetDate)}`,
+      `DTEND;VALUE=DATE:${nextDayCompact(subject.targetDate)}`,
+      `SUMMARY:${esc(`${subject.name}: ${subject.targetLabel || 'Test Day'}`)}`,
+      `DESCRIPTION:${esc(`Scheduled test milestone in Personal Revision Hub.`)}`,
+      'END:VEVENT',
+    );
+  }
+
+  for (const task of tasks) {
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${task.id}@revision-hub`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${compactDate(task.date)}`,
+      `DTEND;VALUE=DATE:${nextDayCompact(task.date)}`,
+      `SUMMARY:${esc(`[${subject.name}] ${task.title}`)}`,
+      `DESCRIPTION:${esc(`${task.taskType} · ~${task.estimatedMinutes} min${task.topic ? ` · Topic: ${task.topic}` : ''}`)}`,
+      'END:VEVENT',
+    );
+  }
+
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
+}
